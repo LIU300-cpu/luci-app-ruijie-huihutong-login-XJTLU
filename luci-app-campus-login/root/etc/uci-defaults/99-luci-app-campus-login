@@ -1,0 +1,37 @@
+#!/bin/sh
+
+# 若存在旧版 /root/campus-login/campus_login.conf 且当前 UCI 尚未填写账号，自动迁移
+LEGACY_CONF="/root/campus-login/campus_login.conf"
+CUR_PHONE=$(uci -q get campus_login.main.phone)
+
+if [ -z "$CUR_PHONE" ] && [ -r "$LEGACY_CONF" ]; then
+	PHONE=""
+	UID_LAST8=""
+	SERVICE=""
+	CLIENT=""
+	# shellcheck disable=SC1090
+	. "$LEGACY_CONF" 2>/dev/null
+	if [ -n "$PHONE" ]; then
+		uci -q set campus_login.main.phone="$PHONE"
+		[ -n "$UID_LAST8" ] && uci -q set campus_login.main.uid_last8="$UID_LAST8"
+		[ -n "$SERVICE" ] && uci -q set campus_login.main.service="$SERVICE"
+		[ -n "$CLIENT" ] && uci -q set campus_login.main.client_id="$CLIENT"
+		uci -q set campus_login.main.enabled='1'
+		uci -q commit campus_login
+	fi
+fi
+
+chmod 600 /etc/config/campus_login 2>/dev/null || true
+
+# 清理 LuCI 缓存并重载 rpcd，确保“服务 -> 校园宽带认证”菜单立即生效
+rm -f /tmp/luci-indexcache* 2>/dev/null || true
+rm -rf /tmp/luci-modulecache/ 2>/dev/null || true
+[ -x /etc/init.d/rpcd ] && /etc/init.d/rpcd reload >/dev/null 2>&1 || true
+
+# 启用并同步服务（同时清理旧版 /root/campus-login/campus_login_cron.sh 的重复 cron 行）
+if [ -x /etc/init.d/campus_login ]; then
+	/etc/init.d/campus_login enable >/dev/null 2>&1 || true
+	/etc/init.d/campus_login reload >/dev/null 2>&1 || true
+fi
+
+exit 0

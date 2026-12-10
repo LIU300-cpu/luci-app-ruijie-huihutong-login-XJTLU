@@ -1,0 +1,17 @@
+{
+	"luci-app-campus-login": {
+		"description": "Grant UCI and ubus access for Campus Broadband Auto Login",
+		"read": {
+			"uci": [ "campus_login" ],
+			"ubus": {
+				"luci.campus_login": [ "get_status", "get_log" ]
+			}
+		},
+		"write": {
+			"uci": [ "campus_login" ],
+			"ubus": {
+				"luci.campus_login": [ "do_login", "do_logout", "sync_service", "clear_log" ]
+			}
+		}
+	}
+}

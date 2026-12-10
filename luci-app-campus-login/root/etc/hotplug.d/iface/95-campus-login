@@ -1,0 +1,16 @@
+#!/bin/sh
+
+[ "$ACTION" = "ifup" ] || exit 0
+
+enabled=$(uci -q get campus_login.main.enabled)
+auto_on_up=$(uci -q get campus_login.main.auto_on_up)
+wan_iface=$(uci -q get campus_login.main.wan_iface)
+wan_iface="${wan_iface:-wan}"
+
+[ "$enabled" = "1" ] || exit 0
+[ "$auto_on_up" = "1" ] || exit 0
+[ "$INTERFACE" = "$wan_iface" ] || exit 0
+
+if [ -x /usr/share/campus-login/campus_login_cron.sh ]; then
+	(sleep 5; /usr/share/campus-login/campus_login_cron.sh --once >/dev/null 2>&1) &
+fi
