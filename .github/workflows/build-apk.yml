@@ -23,7 +23,9 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Install build & test dependencies
-        run: apk add --no-cache fakeroot python3 grep sed coreutils
+        run: |
+          apk --version
+          apk add --no-cache fakeroot python3 grep sed coreutils
 
       - name: Run offline regression tests
         run: sh .test/run_all.sh
@@ -34,7 +36,9 @@ jobs:
           ls -lh dist/*.apk
 
       - name: Verify APK v3 metadata with apk adbdump
-        run: apk adbdump dist/*.apk | head -n 40
+        run: |
+          apk adbdump dist/*.apk > /tmp/adb_dump.txt
+          head -n 40 /tmp/adb_dump.txt
 
       - name: Upload .apk artifact
         uses: actions/upload-artifact@v4

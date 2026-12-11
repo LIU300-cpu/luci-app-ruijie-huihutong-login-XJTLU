@@ -19,8 +19,13 @@ PKG_RELEASE="${PKG_RELEASE:-1}"
 DIST_DIR="$PKG_DIR/dist"
 OUT_APK="$DIST_DIR/${PKG_NAME}-${PKG_VERSION}-r${PKG_RELEASE}.apk"
 
-if ! command -v apk >/dev/null 2>&1 || ! apk mkpkg --help >/dev/null 2>&1; then
-    echo "ERROR: 需要支持 'apk mkpkg' 的 apk-tools v3（例如 Alpine Edge、OpenWrt 25.12+ SDK 或 GitHub Actions）。" >&2
+if ! command -v apk >/dev/null 2>&1; then
+    echo "ERROR: 未找到 apk 命令，需要支持 'apk mkpkg' 的 apk-tools v3。" >&2
+    exit 1
+fi
+
+if ! apk --help 2>&1 | grep -q 'mkpkg'; then
+    echo "ERROR: 当前 apk ($(apk --version 2>&1 | head -n 1)) 不支持 'apk mkpkg'，需要 apk-tools v3（例如 Alpine 3.23+ / Edge 或 OpenWrt 25.12+ SDK）。" >&2
     echo "提示：在装有 Docker 的 Linux 机器上可直接运行：" >&2
     echo "  docker run --rm -v \"\$PWD:/src\" -w /src alpine:edge sh -c 'apk add --no-cache fakeroot && fakeroot sh scripts/build_apk.sh'" >&2
     exit 1
