@@ -1,0 +1,149 @@
+#!/bin/sh
+# =============================================================================
+# /usr/libexec/rpcd/luci.campus_login —— LuCI 后端 JSON-RPC 接口
+# =============================================================================
+
+CORE_DIR="${CAMPUS_DIR:-/usr/share/campus-login}"
+STATE_DIR="${CAMPUS_STATE_DIR:-/tmp}"
+CRON_FILE="${CAMPUS_CRON_FILE:-/etc/crontabs/root}"
+LOG_SIZE_LIMIT=204800
+
+. "$CORE_DIR/campus_lib.sh"
+
+get_log_file() {
+	_lf="${CAMPUS_LOG_FILE:-}"
+	if [ -z "$_lf" ] && command -v uci >/dev/null 2>&1; then
+		_lf=$(uci -q get campus_login.main.log_file 2>/dev/null)
+	fi
+	printf '%s' "${_lf:-/var/log/campus_login.log}"
+}
+
+append_log() {
+	_lf="$1"; _title="$2"; _text="$3"
+	mkdir -p "$(dirname "$_lf")" 2>/dev/null || true
+	if [ -f "$_lf" ]; then
+		_sz=$(wc -c < "$_lf" 2>/dev/null | tr -d ' ')
+		if [ -n "$_sz" ] && [ "$_sz" -gt "$LOG_SIZE_LIMIT" ]; then
+			mv -f "$_lf" "${_lf}.1" 2>/dev/null || true
+		fi
+	fi
+	{
+		printf '[%s] === LuCI %s ===\n' "$(date '+%F %H:%M:%S')" "$_title"
+		[ -n "$_text" ] && printf '%s\n' "$_text"
+	} >> "$_lf" 2>/dev/null || true
+}
+
+case "$1" in
+	list)
+		cat <<'EOF'
+{
+	"get_status": {},
+	"do_login": { "force": true },
+	"do_logout": {},
+	"sync_service": {},
+	"get_log": { "lines": 120 },
+	"clear_log": {}
+}
+EOF
+		;;
+	call)
+		case "$2" in
+			get_status)
+				_out=$(CAMPUS_PROBE_TIMEOUT="${CAMPUS_PROBE_TIMEOUT:-4}" \
+					CAMPUS_STATE_DIR="$STATE_DIR" \
+					sh "$CORE_DIR/campus_login.sh" --status 2>&1)
+				_rc=$?
+				case "$_rc" in
+					0) _st="online" ;;
+					1) _st="offline" ;;
+					*) _st="unknown" ;;
+				esac
+
+				_last=""
+				if [ -r "$STATE_DIR/campus_login.state" ]; then
+					_last=$(head -n 1 "$STATE_DIR/campus_login.state" 2>/dev/null | sed 's/^success *//' | tr -d '\r\n')
+				fi
+
+				_idx_short=""
+				if [ -r "$STATE_DIR/campus_login.userindex" ]; then
+					_raw_idx=$(head -n 1 "$STATE_DIR/campus_login.userindex" 2>/dev/null | tr -d '\r\n')
+					[ -n "$_raw_idx" ] && _idx_short="$(printf '%s' "$_raw_idx" | cut -c 1-16)..."
+				fi
+
+				_cron_entry=""
+				_cron_active="false"
+				if [ -r "$CRON_FILE" ]; then
+					_cron_entry=$(grep -F "campus_login_cron.sh" "$CRON_FILE" 2>/dev/null | grep -v '^[[:space:]]*#' | head -n 1)
+					[ -n "$_cron_entry" ] && _cron_active="true"
+				fi
+
+				printf '{"code":%d,"state":"%s","detail":"%s","last_auth":"%s","user_index_short":"%s","cron_active":%s,"cron_entry":"%s"}\n' \
+					"$_rc" \
+					"$_st" \
+					"$(json_escape "$_out")" \
+					"$(json_escape "$_last")" \
+					"$(json_escape "$_idx_short")" \
+					"$_cron_active" \
+					"$(json_escape "$_cron_entry")"
+				;;
+
+			do_login)
+				read -r _input
+				_force=$(json_flag "$_input" force)
+				_lf=$(get_log_file)
+				if [ "$_force" = "true" ]; then
+					_out=$(CAMPUS_STATE_DIR="$STATE_DIR" sh "$CORE_DIR/campus_login.sh" --force 2>&1)
+					_rc=$?
+					append_log "$_lf" "强制重登" "$_out"
+				else
+					_out=$(CAMPUS_STATE_DIR="$STATE_DIR" sh "$CORE_DIR/campus_login.sh" 2>&1)
+					_rc=$?
+					append_log "$_lf" "手动登录" "$_out"
+				fi
+				if [ "$_rc" -eq 0 ]; then _ok="true"; else _ok="false"; fi
+				printf '{"ok":%s,"code":%d,"output":"%s"}\n' "$_ok" "$_rc" "$(json_escape "$_out")"
+				;;
+
+			do_logout)
+				_lf=$(get_log_file)
+				_out=$(CAMPUS_STATE_DIR="$STATE_DIR" sh "$CORE_DIR/campus_login.sh" --logout 2>&1)
+				_rc=$?
+				append_log "$_lf" "退出登录" "$_out"
+				if [ "$_rc" -eq 0 ]; then _ok="true"; else _ok="false"; fi
+				printf '{"ok":%s,"code":%d,"output":"%s"}\n' "$_ok" "$_rc" "$(json_escape "$_out")"
+				;;
+
+			sync_service)
+				if [ -x /etc/init.d/campus_login ]; then
+					/etc/init.d/campus_login reload >/dev/null 2>&1
+					_rc=$?
+				else
+					_rc=0
+				fi
+				if [ "$_rc" -eq 0 ]; then _ok="true"; else _ok="false"; fi
+				printf '{"ok":%s,"code":%d}\n' "$_ok" "$_rc"
+				;;
+
+			get_log)
+				read -r _input
+				_lines=$(json_num "$_input" lines)
+				_lines="${_lines:-120}"
+				[ "$_lines" -gt 500 ] 2>/dev/null && _lines=500
+				_lf=$(get_log_file)
+				_content=""
+				if [ -r "$_lf" ]; then
+					_content=$(tail -n "$_lines" "$_lf" 2>/dev/null)
+				fi
+				printf '{"path":"%s","log":"%s"}\n' "$(json_escape "$_lf")" "$(json_escape "$_content")"
+				;;
+
+			clear_log)
+				_lf=$(get_log_file)
+				if [ -f "$_lf" ]; then
+					: > "$_lf" 2>/dev/null
+				fi
+				printf '{"ok":true,"path":"%s"}\n' "$(json_escape "$_lf")"
+				;;
+		esac
+		;;
+esac

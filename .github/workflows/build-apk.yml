@@ -1,0 +1,82 @@
+name: Build OpenWrt/ImmortalWrt APK (luci-app-campus-login)
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      build_with_sdk:
+        description: '同时使用 ImmortalWrt 官方 SDK 验证编译'
+        required: false
+        default: 'false'
+        type: boolean
+
+jobs:
+  test-and-pack-apk:
+    name: Offline Tests & Pack APK v3 (noarch)
+    runs-on: ubuntu-latest
+    container:
+      image: alpine:edge
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build & test dependencies
+        run: apk add --no-cache fakeroot python3 grep sed coreutils
+
+      - name: Run offline regression tests
+        run: sh .test/run_all.sh
+
+      - name: Build noarch .apk package via apk mkpkg
+        run: |
+          fakeroot sh scripts/build_apk.sh
+          ls -lh dist/*.apk
+
+      - name: Verify APK v3 metadata with apk adbdump
+        run: apk adbdump dist/*.apk | head -n 40
+
+      - name: Upload .apk artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: luci-app-campus-login-apk-noarch
+          path: dist/*.apk
+
+  sdk-compile:
+    name: Verify Compile with ImmortalWrt SDK (25.12+)
+    if: github.event_name == 'workflow_dispatch' && inputs.build_with_sdk == true
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install SDK prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential gawk libncurses5-dev gettext libssl-dev xsltproc zlib1g-dev python3 rsync git wget zstd file
+
+      - name: Download ImmortalWrt SNAPSHOT x86/64 SDK
+        run: |
+          SDK_INDEX="https://downloads.immortalwrt.org/snapshots/targets/x86/64/"
+          SDK_FILE=$(wget -qO- "$SDK_INDEX" | grep -oE 'immortalwrt-sdk-x86-64_[^"]+\.tar\.zst' | head -n 1)
+          test -n "$SDK_FILE"
+          wget -q "${SDK_INDEX}${SDK_FILE}" -O sdk.tar.zst
+          tar --zstd -xf sdk.tar.zst
+          mv immortalwrt-sdk-* sdk
+
+      - name: Compile luci-app-campus-login via SDK
+        run: |
+          cd sdk
+          ./scripts/feeds update luci
+          ./scripts/feeds install luci-base
+          mkdir -p package/luci-app-campus-login
+          cp -r "$GITHUB_WORKSPACE/Makefile" "$GITHUB_WORKSPACE/root" "$GITHUB_WORKSPACE/htdocs" package/luci-app-campus-login/
+          make defconfig
+          make package/luci-app-campus-login/compile V=s
+          find bin/packages -name 'luci-app-campus-login*.apk' -ls
+
+      - name: Upload SDK-built .apk artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: luci-app-campus-login-sdk-apk
+          path: sdk/bin/packages/**/luci-app-campus-login*.apk

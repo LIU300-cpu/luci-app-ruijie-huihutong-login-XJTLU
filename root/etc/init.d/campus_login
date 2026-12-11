@@ -1,0 +1,81 @@
+#!/bin/sh /etc/rc.common
+
+START=99
+STOP=10
+USE_PROCD=1
+
+CRON_FILE="/etc/crontabs/root"
+CRON_CMD="/usr/share/campus-login/campus_login_cron.sh"
+CRON_TAG="# campus_login_managed"
+
+sync_cron() {
+	local enabled cron_enabled cron_schedule tmp_cron changed line
+	config_load campus_login
+	config_get enabled main enabled '0'
+	config_get cron_enabled main cron_enabled '1'
+	config_get cron_schedule main cron_schedule '0 4 * * *'
+
+	mkdir -p /etc/crontabs
+	[ -f "$CRON_FILE" ] || : > "$CRON_FILE"
+
+	tmp_cron="/tmp/.campus_login_cron.$$"
+	# 去掉旧版手工条目与本服务管理的旧条目
+	grep -v -F "$CRON_TAG" "$CRON_FILE" 2>/dev/null \
+		| grep -v -F "/root/campus-login/campus_login_cron.sh" \
+		| grep -v -F "$CRON_CMD" > "$tmp_cron" || true
+
+	if [ "$enabled" = "1" ] && [ "$cron_enabled" = "1" ] && [ -n "$cron_schedule" ]; then
+		line="$cron_schedule $CRON_CMD $CRON_TAG"
+		printf '%s\n' "$line" >> "$tmp_cron"
+	fi
+
+	changed=0
+	if ! cmp -s "$CRON_FILE" "$tmp_cron" 2>/dev/null; then
+		mv "$tmp_cron" "$CRON_FILE"
+		chmod 600 "$CRON_FILE" 2>/dev/null
+		changed=1
+	else
+		rm -f "$tmp_cron"
+	fi
+
+	if [ "$changed" = "1" ] && [ -x /etc/init.d/cron ]; then
+		/etc/init.d/cron enabled 2>/dev/null || /etc/init.d/cron enable 2>/dev/null
+		/etc/init.d/cron restart >/dev/null 2>&1 || true
+	fi
+}
+
+start_service() {
+	local enabled auto_on_up
+	config_load campus_login
+	config_get enabled main enabled '0'
+	config_get auto_on_up main auto_on_up '0'
+
+	sync_cron
+
+	if [ "$enabled" = "1" ] && [ "$auto_on_up" = "1" ] && [ -x "$CRON_CMD" ]; then
+		(sleep 5; "$CRON_CMD" --once >/dev/null 2>&1) &
+	fi
+}
+
+reload_service() {
+	sync_cron
+}
+
+stop_service() {
+	local tmp_cron
+	[ -f "$CRON_FILE" ] || return 0
+	tmp_cron="/tmp/.campus_login_cron.$$"
+	grep -v -F "$CRON_TAG" "$CRON_FILE" 2>/dev/null \
+		| grep -v -F "$CRON_CMD" > "$tmp_cron" || true
+	if ! cmp -s "$CRON_FILE" "$tmp_cron" 2>/dev/null; then
+		mv "$tmp_cron" "$CRON_FILE"
+		chmod 600 "$CRON_FILE" 2>/dev/null
+		[ -x /etc/init.d/cron ] && /etc/init.d/cron restart >/dev/null 2>&1 || true
+	else
+		rm -f "$tmp_cron"
+	fi
+}
+
+service_triggers() {
+	procd_add_reload_trigger "campus_login"
+}
