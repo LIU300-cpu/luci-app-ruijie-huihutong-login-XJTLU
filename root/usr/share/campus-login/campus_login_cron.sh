@@ -14,11 +14,14 @@ MAX_TRIES=3
 
 LOG_FILE="${CAMPUS_LOG_FILE:-}"
 ENABLED="1"
+CRON_RELOGIN="0"
 if command -v uci >/dev/null 2>&1; then
     _u_en=$(uci -q get campus_login.main.enabled 2>/dev/null)
     _u_log=$(uci -q get campus_login.main.log_file 2>/dev/null)
+    _u_relogin=$(uci -q get campus_login.main.cron_relogin 2>/dev/null)
     [ -n "$_u_en" ] && ENABLED="$_u_en"
     [ -z "$LOG_FILE" ] && [ -n "$_u_log" ] && LOG_FILE="$_u_log"
+    [ -n "$_u_relogin" ] && CRON_RELOGIN="$_u_relogin"
 fi
 LOG_FILE="${LOG_FILE:-/var/log/campus_login.log}"
 mkdir -p "$(dirname "$LOG_FILE")" 2>/dev/null || true
@@ -55,23 +58,31 @@ fi
 
 i=1
 while [ "$i" -le "$MAX_TRIES" ]; do
-    sh "$DIR/campus_login.sh" --status >/dev/null 2>&1
-    case $? in
-        0)
-            logf "已在线，跳过登录"
+    if [ "$MAX_TRIES" != 1 ] && [ "$CRON_RELOGIN" = "1" ]; then
+        logf "已开启定时重锚（先下线再重登），执行强制重登（第 $i 次尝试）"
+        if sh "$DIR/campus_login.sh" --force >> "$LOG_FILE" 2>&1; then
+            logf "定时重登成功（24h 周期已重置）"
             exit 0
-            ;;
-        1)
-            logf "未认证，发起登录（第 $i 次尝试）"
-            ;;
-        *)
-            logf "无法判断认证状态，按未认证处理（第 $i 次尝试）"
-            ;;
-    esac
+        fi
+    else
+        sh "$DIR/campus_login.sh" --status >/dev/null 2>&1
+        case $? in
+            0)
+                logf "已在线，跳过登录"
+                exit 0
+                ;;
+            1)
+                logf "未认证，发起登录（第 $i 次尝试）"
+                ;;
+            *)
+                logf "无法判断认证状态，按未认证处理（第 $i 次尝试）"
+                ;;
+        esac
 
-    if sh "$DIR/campus_login.sh" >> "$LOG_FILE" 2>&1; then
-        logf "登录成功"
-        exit 0
+        if sh "$DIR/campus_login.sh" >> "$LOG_FILE" 2>&1; then
+            logf "登录成功"
+            exit 0
+        fi
     fi
 
     i=$((i + 1))

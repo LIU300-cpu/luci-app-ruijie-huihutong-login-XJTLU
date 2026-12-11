@@ -83,6 +83,9 @@ case "\$2" in
     campus_login.main.uid_last8) echo "87654321" ;;
     campus_login.main.service) echo "chinaMobile" ;;
     campus_login.main.gateway) echo "10.20.30.40" ;;
+    campus_login.main.wan_iface) echo "wan_test" ;;
+    campus_login.main.cron_relogin) [ -f "$M/relogin_on" ] && echo "1" || echo "0" ;;
+    campus_login.main.auto_on_up) echo "1" ;;
     campus_login.main.client_id) echo "6d6bc6f3b5f04107a5fc1c62e39dd5f4" ;;
     campus_login.main.log_file) echo "$M/campus.log" ;;
 esac
@@ -114,8 +117,11 @@ http_post() {
 }
 http_post_form() {
     printf 'POST_FORM %s data=%s\n' "$1" "$2" >> "$MOCK_DIR/calls.log"
-    rm -f "$MOCK_DIR/online"
     cat "$MOCK_DIR/h_logout_ok"
+}
+wan_reset_mock() {
+    printf 'WAN_RESET iface=%s wait=%s\n' "$1" "$2" >> "$MOCK_DIR/calls.log"
+    rm -f "$MOCK_DIR/online"
 }
 probe_mock() {
     if [ -f "$MOCK_DIR/online" ]; then
@@ -141,7 +147,26 @@ eq "$(cat "$M/campus_login.userindex" 2>/dev/null)" "6533AABBCCDD" "应缓存 us
 PATH="$M/bin:$PATH" CAMPUS_DRY_RUN="$M" CAMPUS_STATE_DIR="$M" \
     sh "$CORE/campus_login.sh" --logout > "$M/out" 2>&1
 eq "$?" "0" "UCI 驱动退出应返回 0"
-eq "$(grep -c 'POST_FORM http://10.20.30.40:8080/eportal/InterFace.do?method=logout data=userIndex=6533AABBCCDD' "$M/calls.log")" "1" "应使用 UCI 配置的 gateway 与缓存 userIndex"
+eq "$(grep -c 'WAN_RESET iface=wan_test wait=5' "$M/calls.log")" "1" "退出登录应通过重置 UCI 配置的 wan_iface"
+eq "$(test -s "$M/campus_login.suppress_hotplug" && echo yes || echo no)" "yes" "退出登录应写入热插拔抑制时间戳"
+
+echo "== 4b. 已在线时 --force 应先重置 WAN 再重登，且 cron_relogin=1 应触发重登"
+touch "$M/online"
+: > "$M/calls.log"
+PATH="$M/bin:$PATH" CAMPUS_DRY_RUN="$M" CAMPUS_STATE_DIR="$M" \
+    sh "$CORE/campus_login.sh" --force > "$M/out" 2>&1
+eq "$?" "0" "已在线 --force 应返回 0"
+eq "$(grep -c 'WAN_RESET iface=wan_test wait=5' "$M/calls.log")" "1" "已在线 --force 应先重置 WAN"
+eq "$(grep -c 'GET .*oauthRedirect' "$M/calls.log")" "1" "重置后应重新完成 SSO 认证"
+
+touch "$M/online" "$M/relogin_on"
+: > "$M/calls.log"
+PATH="$M/bin:$PATH" CAMPUS_DIR="$CORE" CAMPUS_DRY_RUN="$M" CAMPUS_STATE_DIR="$M" \
+    CAMPUS_LOCK_DIR="$M/lock" CAMPUS_LOG_FILE="$M/cron.log" \
+    sh "$CORE/campus_login_cron.sh" > /dev/null 2>&1
+eq "$?" "0" "cron_relogin=1 时定时任务应返回 0"
+eq "$(grep -c 'WAN_RESET iface=wan_test wait=5' "$M/calls.log")" "1" "cron_relogin=1 已在线也应重置 WAN 重登"
+rm -f "$M/relogin_on" "$M/online"
 
 echo "== 5. LuCI RPCD (luci.campus_login) JSON-RPC 契约测试"
 rpcd_call() {
@@ -190,7 +215,7 @@ j_clear = load('r_clear.json')
 j_empty = load('r_empty.json')
 
 assert "get_status" in j_list and "do_login" in j_list and "do_logout" in j_list, j_list
-assert j_off["state"] == "offline" and j_off["code"] == 1 and j_off["cron_active"] is True, j_off
+assert j_off["state"] == "offline" and j_off["code"] == 1 and j_off["cron_active"] is True and j_off["wan_iface"] == "wan_test", j_off
 assert j_login["ok"] is True and j_login["code"] == 0 and "认证成功" in j_login["output"], j_login
 assert j_on["state"] == "online" and j_on["code"] == 0 and j_on["user_index_short"].startswith("6533AABBCCDD"), j_on
 assert "LuCI 强制重登" in j_log["log"], j_log

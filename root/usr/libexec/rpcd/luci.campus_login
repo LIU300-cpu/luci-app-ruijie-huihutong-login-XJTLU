@@ -77,12 +77,19 @@ EOF
 					[ -n "$_cron_entry" ] && _cron_active="true"
 				fi
 
-				printf '{"code":%d,"state":"%s","detail":"%s","last_auth":"%s","user_index_short":"%s","cron_active":%s,"cron_entry":"%s"}\n' \
+				_wan_iface="${CAMPUS_WAN_IFACE:-}"
+				if [ -z "$_wan_iface" ] && command -v uci >/dev/null 2>&1; then
+					_wan_iface=$(uci -q get campus_login.main.wan_iface 2>/dev/null)
+				fi
+				_wan_iface="${_wan_iface:-wan}"
+
+				printf '{"code":%d,"state":"%s","detail":"%s","last_auth":"%s","user_index_short":"%s","wan_iface":"%s","cron_active":%s,"cron_entry":"%s"}\n' \
 					"$_rc" \
 					"$_st" \
 					"$(json_escape "$_out")" \
 					"$(json_escape "$_last")" \
 					"$(json_escape "$_idx_short")" \
+					"$(json_escape "$_wan_iface")" \
 					"$_cron_active" \
 					"$(json_escape "$_cron_entry")"
 				;;

@@ -11,6 +11,17 @@ wan_iface="${wan_iface:-wan}"
 [ "$auto_on_up" = "1" ] || exit 0
 [ "$INTERFACE" = "$wan_iface" ] || exit 0
 
+# 若当前处于主动退出登录（WAN 重置）的抑制窗口内，跳过本次自动登录
+SUPPRESS_FILE="${CAMPUS_STATE_DIR:-/tmp}/campus_login.suppress_hotplug"
+if [ -r "$SUPPRESS_FILE" ]; then
+	_until=$(head -n 1 "$SUPPRESS_FILE" 2>/dev/null | tr -d '\r\n')
+	_now=$(date +%s)
+	if [ -n "$_until" ] && [ "$_now" -le "$_until" ] 2>/dev/null; then
+		exit 0
+	fi
+	rm -f "$SUPPRESS_FILE" 2>/dev/null
+fi
+
 if [ -x /usr/share/campus-login/campus_login_cron.sh ]; then
 	(sleep 5; /usr/share/campus-login/campus_login_cron.sh --once >/dev/null 2>&1) &
 fi

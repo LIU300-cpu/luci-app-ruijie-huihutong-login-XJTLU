@@ -14,7 +14,7 @@ set -eu
 
 PKG_DIR=$(cd "$(dirname "$0")/.." && pwd)
 PKG_NAME="luci-app-campus-login"
-PKG_VERSION="${PKG_VERSION:-1.1.0}"
+PKG_VERSION="${PKG_VERSION:-1.2.0}"
 PKG_RELEASE="${PKG_RELEASE:-1}"
 DIST_DIR="$PKG_DIR/dist"
 OUT_APK="$DIST_DIR/${PKG_NAME}-${PKG_VERSION}-r${PKG_RELEASE}.apk"

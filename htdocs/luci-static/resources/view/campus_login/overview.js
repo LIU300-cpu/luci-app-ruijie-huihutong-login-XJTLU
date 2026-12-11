@@ -66,8 +66,8 @@ function renderStatusContent(st) {
 			E('div', { 'class': 'td left' }, st.last_auth || '暂无记录')
 		]),
 		E('div', { 'class': 'tr' }, [
-			E('div', { 'class': 'td left', 'style': 'font-weight:bold;' }, '会话标识 (userIndex)'),
-			E('div', { 'class': 'td left' }, st.user_index_short || '无缓存（登录成功后自动记录）')
+			E('div', { 'class': 'td left', 'style': 'font-weight:bold;' }, '受控 WAN 接口'),
+			E('div', { 'class': 'td left' }, (st.wan_iface || 'wan') + '（退出登录/强制重登将重置此接口以清除网关会话）')
 		]),
 		E('div', { 'class': 'tr' }, [
 			E('div', { 'class': 'td left', 'style': 'font-weight:bold;' }, '定时任务状态'),
@@ -214,7 +214,7 @@ return view.extend({
 
 		// --- 自动认证策略 ---
 		o = s.taboption('schedule', form.Flag, 'cron_enabled', '启用每日定时检测与认证',
-			'按下方 Cron 表达式定时检测联网状态，已在线则跳过，未认证时自动登录（失败重试 3 次）。');
+			'按下方 Cron 表达式定时运行认证守卫任务（失败重试 3 次）。');
 		o.default = '1';
 		o.rmempty = false;
 
@@ -226,17 +226,22 @@ return view.extend({
 		o.default = '0 4 * * *';
 		o.depends('cron_enabled', '1');
 
+		o = s.taboption('schedule', form.Flag, 'cron_relogin', '定时任务先下线再重登（重置 24h 周期）',
+			'默认关闭。开启后，到达定时点即使当前已在线，也会先重置 WAN 下线再立即重新认证，从而把网关 24 小时断网重登窗口固定在凌晨无人使用时。');
+		o.default = '0';
+		o.rmempty = false;
+		o.depends('cron_enabled', '1');
+
 		o = s.taboption('schedule', form.Flag, 'auto_on_up', '开机 / WAN 上线自动检测登录',
-			'默认关闭。开启后在路由器启动或 WAN 口重新获取 IP 时延迟 5 秒执行一次状态检测，未认证则自动登录。');
+			'默认关闭。开启后在路由器启动或 WAN 口重新获取 IP 时延迟 5 秒执行一次状态检测，未认证则自动登录（主动点退出登录时会自动抑制触发）。');
 		o.default = '0';
 		o.rmempty = false;
 
-		o = s.taboption('schedule', form.Value, 'wan_iface', '监听的 WAN 接口名',
-			'触发热插拔检测的逻辑接口名，通常为 wan。');
-		o.default = 'wan';
-		o.depends('auto_on_up', '1');
-
 		// --- 高级设置 ---
+		o = s.taboption('advanced', form.Value, 'wan_iface', 'WAN 接口名',
+			'退出登录（ifdown/ifup）与热插拔监听使用的 OpenWrt 逻辑接口名，通常为 wan。');
+		o.default = 'wan';
+
 		o = s.taboption('advanced', form.Value, 'gateway', '认证网关地址',
 			'校园网 eportal 网关 IP（端口固定 8080），默认 10.10.16.101。');
 		o.datatype = 'host';

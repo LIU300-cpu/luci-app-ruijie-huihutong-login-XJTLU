@@ -8,19 +8,19 @@
 #   2. POST https://api.215123.cn/ac/auth/loginByPhoneAndUid  手机号 + 识别号，拿 token
 #   3. POST https://api.215123.cn/ac/sso/is-login             确认 SSO 已登录
 #   4. GET  https://api.215123.cn/ac/auth/oauthRedirect?...   带 satoken，拿带一次性 code 的网关地址
-#   5. GET  该地址 -> 302 success.jsp?userIndex=...           认证完成并缓存 userIndex
-#   6. 退出：POST http://<网关>:8080/eportal/InterFace.do?method=logout (userIndex=...)
+#   5. GET  该地址 -> 302 success.jsp?userIndex=...           认证完成
+#   6. 退出：通过重置 WAN 接口（ifdown -> sleep -> ifup）释放租约以清除校园网会话
 #
 # 用法：
 #   campus-login                       登录（已在线则直接退出 0）
-#   campus-login --force               强制走一遍认证
+#   campus-login --force               强制重登（若已在线会先重置 WAN 下线再重新认证）
 #   campus-login --status              只检查状态，不登录（0=在线 1=未认证 2=无法判断）
-#   campus-login --logout [userIndex]  退出当前登录（可不传参数，自动读取缓存）
+#   campus-login --logout              退出当前登录（通过重置 WAN 口断开认证会话）
 #   campus-login --set 手机号 识别号     写入配置（优先写 UCI，其次写 campus_login.conf）
 #   campus-login --debug               打印响应体，便于排错
 #
 # 配置读取顺序：环境变量 > OpenWrt UCI (campus_login.main) > campus_login.conf > 默认值
-#   环境变量：CAMPUS_PHONE / CAMPUS_UID / CAMPUS_CLIENT / CAMPUS_SERVICE / CAMPUS_GW
+#   环境变量：CAMPUS_PHONE / CAMPUS_UID / CAMPUS_CLIENT / CAMPUS_SERVICE / CAMPUS_GW / CAMPUS_WAN_IFACE
 # =============================================================================
 
 DEF_CLIENT="6d6bc6f3b5f04107a5fc1c62e39dd5f4"
@@ -75,17 +75,20 @@ done
 
 # OpenWrt UCI 配置（优先级高于旧版 .conf，低于环境变量）
 UCI_GW=""
+UCI_WAN=""
 if command -v uci >/dev/null 2>&1; then
     _u_phone=$(uci -q get campus_login.main.phone 2>/dev/null)
     _u_uid=$(uci -q get campus_login.main.uid_last8 2>/dev/null)
     _u_client=$(uci -q get campus_login.main.client_id 2>/dev/null)
     _u_service=$(uci -q get campus_login.main.service 2>/dev/null)
     _u_gw=$(uci -q get campus_login.main.gateway 2>/dev/null)
+    _u_wan=$(uci -q get campus_login.main.wan_iface 2>/dev/null)
     [ -n "$_u_phone" ] && PHONE="$_u_phone"
     [ -n "$_u_uid" ] && UID_LAST8="$_u_uid"
     [ -n "$_u_client" ] && CLIENT="$_u_client"
     [ -n "$_u_service" ] && SERVICE="$_u_service"
     [ -n "$_u_gw" ] && UCI_GW="$_u_gw"
+    [ -n "$_u_wan" ] && UCI_WAN="$_u_wan"
 fi
 
 PHONE="${CAMPUS_PHONE:-$PHONE}"
@@ -95,6 +98,8 @@ SERVICE="${CAMPUS_SERVICE:-$SERVICE}"
 CLIENT="${CLIENT:-$DEF_CLIENT}"
 SERVICE="${SERVICE:-$DEF_SERVICE}"
 PORTAL_GW="${CAMPUS_GW:-${UCI_GW:-$DEF_GW}}"
+WAN_IFACE="${CAMPUS_WAN_IFACE:-${UCI_WAN:-wan}}"
+WAN_DOWN_WAIT="${CAMPUS_WAN_DOWN_WAIT:-5}"
 PROBE_TIMEOUT="${CAMPUS_PROBE_TIMEOUT:-8}"
 
 if [ "$MODE" = "set" ]; then
@@ -143,6 +148,7 @@ UA="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Ge
 STATE_DIR="${CAMPUS_STATE_DIR:-/tmp}"
 STATE="$STATE_DIR/campus_login.state"
 USERINDEX_FILE="$STATE_DIR/campus_login.userindex"
+SUPPRESS_FILE="$STATE_DIR/campus_login.suppress_hotplug"
 
 # ---------------------------------------------------------------- 测试钩子 ----
 if [ -n "$CAMPUS_DRY_RUN" ] && [ -r "$CAMPUS_DRY_RUN/mock.sh" ]; then
@@ -388,36 +394,56 @@ do_login() {
 }
 
 # ---------------------------------------------------------------- 退出登录 --
+wait_wan_up() {
+    _i=0
+    while [ "$_i" -lt 15 ]; do
+        if command -v ubus >/dev/null 2>&1; then
+            _st=$(ubus call "network.interface.$WAN_IFACE" status 2>/dev/null)
+            case "$_st" in
+                *'"up": true'*'"ipv4-address"'*'"address"'*)
+                    sleep 2
+                    return 0
+                    ;;
+            esac
+        else
+            sleep 3
+            return 0
+        fi
+        sleep 1
+        _i=$((_i + 1))
+    done
+    warn "等待接口 $WAN_IFACE 获取 IPv4 超时，继续复核网络状态"
+    return 0
+}
+
 do_logout() {
-    _idx="$LOGOUT_IDX"
-    if [ -z "$_idx" ] && [ -r "$USERINDEX_FILE" ]; then
-        _idx=$(head -n 1 "$USERINDEX_FILE" 2>/dev/null | tr -d '\r\n')
-    fi
-    if [ -z "$_idx" ]; then
-        dbg "未找到缓存的 userIndex，尝试向网关查询当前会话..."
-        _body=$(http_get "http://$PORTAL_GW:8080/eportal/redirectortosuccess.jsp" "$TMP_DIR/h_idx")
-        _loc=$(grep -i '^ *[Ll]ocation:' "$TMP_DIR/h_idx" 2>/dev/null | tail -n 1 | sed 's/^ *[Ll]ocation: *//' | tr -d '\r')
-        case "$_loc" in
-            *userIndex=*) _idx=$(get_param userIndex "$_loc") ;;
-        esac
-    fi
-    if [ -z "$_idx" ]; then
-        die "未找到当前会话 userIndex（请先通过本程序登录，或使用 campus-login --logout <userIndex>）"
+    # 写入 20 秒抑制时间戳，避免 ifup 触发 95-campus-login 立即自动重登
+    _until=$(($(date +%s) + 20))
+    printf '%s\n' "$_until" > "$SUPPRESS_FILE" 2>/dev/null
+
+    log "正在重置 WAN 接口（$WAN_IFACE）以断开校园网会话..."
+    if [ "$DRY_RUN" = 1 ]; then
+        wan_reset_mock "$WAN_IFACE" "$WAN_DOWN_WAIT"
+        rm -f "$USERINDEX_FILE" "$STATE" 2>/dev/null
+        return 0
     fi
 
-    _idx_short=$(printf '%s' "$_idx" | cut -c 1-16)
-    log "退出登录（userIndex=${_idx_short}...）..."
-    dbg "userIndex: $_idx"
-    _body=$(http_post_form "http://$PORTAL_GW:8080/eportal/InterFace.do?method=logout" \
-        "userIndex=$_idx" "$TMP_DIR/h_logout")
-    dbg "logout resp: $_body"
-    _res=$(json_str "$_body" result)
-    if [ "$_res" != "success" ]; then
-        _msg=$(json_str "$_body" message)
-        die "退出登录失败（HTTP ${HTTP_CODE:-无}，result=${_res:-?}）：${_msg:-${_body:-无返回内容}}"
+    if command -v ifdown >/dev/null 2>&1 && command -v ifup >/dev/null 2>&1; then
+        ifdown "$WAN_IFACE" >/dev/null 2>&1 || die "执行 ifdown $WAN_IFACE 失败"
+        sleep "$WAN_DOWN_WAIT"
+        ifup "$WAN_IFACE" >/dev/null 2>&1 || die "执行 ifup $WAN_IFACE 失败"
+    elif command -v ubus >/dev/null 2>&1; then
+        ubus call "network.interface.$WAN_IFACE" down >/dev/null 2>&1 || die "执行 ubus down $WAN_IFACE 失败"
+        sleep "$WAN_DOWN_WAIT"
+        ubus call "network.interface.$WAN_IFACE" up >/dev/null 2>&1 || die "执行 ubus up $WAN_IFACE 失败"
+    else
+        die "当前环境缺少 ifdown/ifup 与 ubus，无法重置接口 $WAN_IFACE"
     fi
+
+    log "接口 $WAN_IFACE 已重新拉起，等待获取 IP..."
+    wait_wan_up
     rm -f "$USERINDEX_FILE" "$STATE" 2>/dev/null
-    log "网关返回下线成功"
+    return 0
 }
 
 # ---------------------------------------------------------------- 入口 ----
@@ -431,7 +457,7 @@ case "$MODE" in
         esac
         ;;
     logout)
-        if [ -z "$LOGOUT_IDX" ] && [ "$FORCE" = 0 ]; then
+        if [ "$FORCE" = 0 ]; then
             is_online
             case $? in
                 1)
@@ -440,15 +466,14 @@ case "$MODE" in
                     exit 0
                     ;;
                 0) log "检测到当前在线，准备退出登录" ;;
-                *) warn "网络探测异常（$PROBE_CODE），仍尝试退出登录" ;;
+                *) warn "网络探测异常（$PROBE_CODE），仍尝试重置 WAN 退出登录" ;;
             esac
         fi
         do_logout || exit 1
-        sleep 1
         is_online
         case $? in
-            1) log "复核通过：网络已下线"; exit 0 ;;
-            0) warn "复核仍处于在线状态，可能存在多会话或网关延迟"; exit 1 ;;
+            1) log "复核通过：网络已下线（未认证）"; exit 0 ;;
+            0) warn "复核仍处于在线状态，可能网关尚未释放会话"; exit 1 ;;
             *) warn "复核无法判断（探测返回 $PROBE_CODE）"; exit 0 ;;
         esac
         ;;
@@ -461,6 +486,13 @@ if [ "$FORCE" = 0 ]; then
         1) log "检测到未认证，开始登录" ;;
         *) warn "网络探测异常（$PROBE_CODE），仍尝试登录" ;;
     esac
+else
+    # 强制重登：若当前已在线（网关认证页不可达），先重置 WAN 下线以重置 24h 会话起点
+    is_online
+    if [ $? -eq 0 ]; then
+        log "当前已在线，强制重登前先重置 WAN 接口断开旧会话..."
+        do_logout || exit 1
+    fi
 fi
 
 do_login || exit 1
